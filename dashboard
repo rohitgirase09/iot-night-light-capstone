@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Night Light Dashboard</title>
+<script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 640px; margin: 24px auto; padding: 0 16px; background: #f4f5f7; color: #222; }
+  .card { background: #fff; border-radius: 12px; padding: 16px; margin-bottom: 16px; box-shadow: 0 1px 3px rgba(0,0,0,.1); }
+  .row { display: flex; gap: 16px; flex-wrap: wrap; }
+  .row .card { flex: 1; min-width: 150px; text-align: center; }
+  .big { font-size: 2.2rem; font-weight: 700; }
+  .label { color: #666; font-size: .85rem; }
+  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: #aaa; margin-right: 6px; }
+  .on { background: #1a9c3e; } .off { background: #d33; }
+  input { padding: 8px; width: 70%; } button { padding: 8px 12px; }
+  canvas { width: 100%; height: 180px; }
+</style>
+</head>
+<body>
+<h1>Night Light Dashboard</h1>
+
+<div class="card">
+  <div class="label">Topic base (same as TOPIC_BASE in secrets.h)</div>
+  <input id="topic" placeholder="rg09-xxxx/nightlight">
+  <button onclick="saveTopic()">Connect</button>
+  <div id="conn" class="label" style="margin-top:8px">Not connected</div>
+</div>
+
+<div class="row">
+  <div class="card"><div class="label">Light level</div><div class="big" id="val">--</div></div>
+  <div class="card"><div class="label">State</div><div class="big" id="state">--</div></div>
+  <div class="card"><div class="label">Device</div><div class="big"><span class="dot" id="dot"></span><span id="dev">--</span></div></div>
+</div>
+
+<div class="card">
+  <div class="label">Last 40 readings</div>
+  <canvas id="chart" width="600" height="180"></canvas>
+</div>
+
+<script>
+const THRESHOLD = 2000, MAX_POINTS = 40;
+let client, data = [];
+
+const saved = localStorage.getItem("topicBase");
+if (saved) { document.getElementById("topic").value = saved; start(saved); }
+
+function saveTopic() {
+  const t = document.getElementById("topic").value.trim();
+  if (!t) return;
+  localStorage.setItem("topicBase", t);
+  start(t);
+}
+
+function start(base) {
+  if (client) client.end(true);
+  data = [];
+  client = mqtt.connect("wss://broker.hivemq.com:8884/mqtt");
+  const conn = document.getElementById("conn");
+  client.on("connect", () => {
+    conn.textContent = "Connected to broker, waiting for data...";
+    client.subscribe(base + "/reading");
+    client.subscribe(base + "/status");
+  });
+  client.on("close", () => conn.textContent = "Disconnected, retrying...");
+  client.on("message", (topic, msg) => {
+    const text = msg.toString();
+    if (topic.endsWith("/status")) {
+      document.getElementById("dev").textContent = text;
+      document.getElementById("dot").className = "dot " + (text === "online" ? "on" : "off");
+    } else {
+      try {
+        const r = JSON.parse(text);
+        document.getElementById("val").textContent = r.v;
+        document.getElementById("state").textContent = r.v < THRESHOLD ? "Dark" : "Bright";
+        data.push(r.v); if (data.length > MAX_POINTS) data.shift();
+        draw();
+      } catch (e) { console.log("Bad message", text); }
+    }
+  });
+}
+
+function draw() {
+  const c = document.getElementById("chart"), g = c.getContext("2d");
+  g.clearRect(0, 0, c.width, c.height);
+  const y = v => c.height - 10 - (v / 4095) * (c.height - 20);
+  g.strokeStyle = "#d33"; g.setLineDash([5, 5]);
+  g.beginPath(); g.moveTo(0, y(THRESHOLD)); g.lineTo(c.width, y(THRESHOLD)); g.stroke();
+  g.setLineDash([]); g.strokeStyle = "#2563eb"; g.lineWidth = 2; g.beginPath();
+  data.forEach((v, i) => {
+    const x = (i / (MAX_POINTS - 1)) * c.width;
+    i ? g.lineTo(x, y(v)) : g.moveTo(x, y(v));
+  });
+  g.stroke();
+}
+</script>
+</body>
+</html>
